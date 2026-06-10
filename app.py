@@ -1,5 +1,5 @@
 """
-app.py — Carbon Footprint Awareness Platform  v2.0
+app.py — Carbon Footprint Awareness Platform  v3.0
 ====================================================
 Enterprise-grade emission tracking engine.
 
@@ -8,12 +8,14 @@ Modules:
   2. Session Ledger Manager  (persistent JSON storage + analytics)
   3. Multi-token Interactive Prompt Parser
   4. Graceful Fallback Shell  (global error containment)
+  5. Live Grid Carbon Intensity  (CO2Signal API with static fallback)
 
 Single-token format : CAT=[category]|TYPE=[sub_type]|VAL=[metric]
 Multi-token format  : <token1>;<token2>;<token3>
 """
 
 import json
+import os
 import sys
 import uuid
 from datetime import datetime, timezone
@@ -60,6 +62,69 @@ FACTOR_KEY_MAP: dict[tuple[str, str], str] = {
 
 # ── Ledger path (runtime file — gitignored) ──────────────────────────────────
 LEDGER_PATH = Path(__file__).parent / "carbon_ledger.json"
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# MODULE 5 — LIVE GRID CARBON INTENSITY
+# ─────────────────────────────────────────────────────────────────────────────
+
+def fetch_live_electricity_factor() -> float:
+    """
+    Fetch real-time grid carbon intensity from the CO2Signal API.
+    Converts g CO₂eq/kWh  →  kg CO₂e/kWh to match the emission matrix unit.
+
+    Required env vars (set in .env / .env.template):
+        CO2_SIGNAL_API_KEY    — your CO2Signal auth token
+        ELECTRICITY_GRID_ZONE — ISO country/zone code  (default: 'IN')
+
+    Returns:
+        Live carbon intensity as a float (kg CO₂e/kWh), or the static
+        fallback value EMISSION_FACTORS['electricity_kwh'] on any failure.
+    """
+    try:
+        import requests  # optional dependency
+    except ImportError:
+        sys.stderr.write("[LIVE GRID] 'requests' not installed. Using static factor.\n")
+        return EMISSION_FACTORS["electricity_kwh"]
+
+    api_key = os.getenv("CO2_SIGNAL_API_KEY", "").strip()
+    zone    = os.getenv("ELECTRICITY_GRID_ZONE", "IN").strip()
+
+    if not api_key:
+        # No key configured — silently use static value
+        return EMISSION_FACTORS["electricity_kwh"]
+
+    try:
+        resp = requests.get(
+            "https://api.co2signal.com/v1/latest",
+            params  ={"countryCode": zone},
+            headers ={"auth-token": api_key},
+            timeout =5,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        # carbonIntensity is in g CO₂eq/kWh — convert to kg
+        intensity_g = float(data["data"]["carbonIntensity"])
+        live_factor = round(intensity_g / 1000.0, 6)
+        sys.stderr.write(
+            f"[LIVE GRID] Zone={zone}  intensity={intensity_g:.1f} gCO2/kWh "
+            f"→ factor={live_factor} kg CO₂e/kWh\n"
+        )
+        return live_factor
+    except Exception as exc:
+        sys.stderr.write(
+            f"[LIVE GRID] API fetch failed ({exc}). Using static factor {EMISSION_FACTORS['electricity_kwh']}.\n"
+        )
+        return EMISSION_FACTORS["electricity_kwh"]
+
+
+def get_electricity_factor() -> float:
+    """
+    Return the best available electricity emission factor.
+    Uses live API data if CO2_SIGNAL_API_KEY is set; otherwise returns
+    the static EMISSION_FACTORS['electricity_kwh'] constant.
+    """
+    return fetch_live_electricity_factor()
 
 
 class ValidationError(ValueError):

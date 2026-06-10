@@ -174,7 +174,17 @@ Carbon_footprint/
 
 ## ▶️ How to Run
 
-### Interactive CLI
+### Option 1 — Streamlit Web Dashboard (Recommended)
+```bash
+streamlit run ui.py
+```
+This launches a beautiful, accessible web interface in your browser:
+- Log metrics via a guided sidebar form.
+- Batch-process multiple activities at once.
+- View real-time anomalies and your weekly CO₂e trend.
+- See the full persistent ledger table of all user entries.
+
+### Option 2 — Interactive CLI
 ```bash
 python app.py
 ```

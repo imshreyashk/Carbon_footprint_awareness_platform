@@ -1,5 +1,5 @@
 """
-test_engine.py — Carbon Footprint Awareness Platform  v2.0
+test_engine.py — Carbon Footprint Awareness Platform  v3.0
 Unit Test Suite
 
 Coverage:
@@ -11,6 +11,8 @@ Coverage:
   TestParseMultiToken     — semicolon batches, partial errors, single token
   TestLedgerManager       — JSON read/write, history queries, weekly totals
   TestGracefulFallbacks   — blank/None/corrupt inputs never raise unhandled errors
+  TestUIIntegration       — verifies ui.py engine contract (no Streamlit runtime)
+  TestLiveElectricity     — fetch_live_electricity_factor fallback behaviour
 
 Run: python -m unittest test_engine.py -v
 """
@@ -489,6 +491,122 @@ class TestGracefulFallbacks(unittest.TestCase):
     def test_float_val_in_token(self):
         r = parse_single_token("CAT=kwh|TYPE=electricity|VAL=7.25")
         self.assertAlmostEqual(r["carbon_kg"], 7.25 * 0.385, places=4)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 9. UI INTEGRATION — verifies the engine contract ui.py depends on
+# ─────────────────────────────────────────────────────────────────────────────
+class TestUIIntegration(unittest.TestCase):
+    """
+    Validates the engine API surface that ui.py imports.
+    Does NOT import Streamlit (avoids runtime context requirement).
+    """
+
+    def test_emission_factors_dict_present(self):
+        """EMISSION_FACTORS must be a non-empty dict with float values."""
+        self.assertIsInstance(app.EMISSION_FACTORS, dict)
+        self.assertGreater(len(app.EMISSION_FACTORS), 0)
+        for v in app.EMISSION_FACTORS.values():
+            self.assertIsInstance(v, float)
+
+    def test_anomaly_thresholds_dict_present(self):
+        """ANOMALY_THRESHOLDS must cover all 6 sub-types."""
+        self.assertIsInstance(app.ANOMALY_THRESHOLDS, dict)
+        expected_keys = {
+            "gas_car", "ev_car", "transit",
+            "electricity", "meat_meal", "veggie_meal",
+        }
+        self.assertEqual(expected_keys, set(app.ANOMALY_THRESHOLDS.keys()))
+
+    def test_parse_multi_token_callable(self):
+        """parse_multi_token must be importable and callable."""
+        self.assertTrue(callable(app.parse_multi_token))
+
+    def test_write_entry_callable(self):
+        self.assertTrue(callable(app.write_entry))
+
+    def test_get_user_history_callable(self):
+        self.assertTrue(callable(app.get_user_history))
+
+    def test_get_weekly_totals_callable(self):
+        self.assertTrue(callable(app.get_weekly_totals))
+
+    def test_get_total_co2_callable(self):
+        self.assertTrue(callable(app.get_total_co2))
+
+    def test_get_electricity_factor_callable(self):
+        self.assertTrue(callable(app.get_electricity_factor))
+
+    def test_validation_error_is_value_error(self):
+        """ValidationError must subclass ValueError for except chaining."""
+        self.assertTrue(issubclass(app.ValidationError, ValueError))
+
+    def test_ui_parse_returns_correct_schema(self):
+        """A valid token parsed through parse_multi_token yields expected keys."""
+        results = app.parse_multi_token("CAT=km|TYPE=ev_car|VAL=20")
+        self.assertEqual(len(results), 1)
+        r = results[0]
+        for key in ("cat", "sub_type", "value", "carbon_kg", "anomaly_flag"):
+            self.assertIn(key, r)
+
+    def test_ui_anomaly_propagated(self):
+        """Anomaly flag visible in parse_multi_token result for ui.py banner logic."""
+        results = app.parse_multi_token("CAT=km|TYPE=gas_car|VAL=501")
+        self.assertEqual(results[0]["anomaly_flag"], "ANOMALY_WARNING")
+
+    def test_ui_multi_batch_count(self):
+        """Multi-token batch returns one result per token."""
+        raw = "CAT=km|TYPE=gas_car|VAL=10;CAT=meal|TYPE=veggie_meal|VAL=1"
+        results = app.parse_multi_token(raw)
+        self.assertEqual(len(results), 2)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 10. LIVE ELECTRICITY FACTOR
+# ─────────────────────────────────────────────────────────────────────────────
+class TestLiveElectricity(unittest.TestCase):
+
+    def test_fallback_when_no_api_key(self):
+        """
+        With no CO2_SIGNAL_API_KEY set, fetch_live_electricity_factor
+        must return the static EMISSION_FACTORS['electricity_kwh'] value.
+        """
+        import os
+        with patch.dict(os.environ, {"CO2_SIGNAL_API_KEY": ""}):
+            result = app.fetch_live_electricity_factor()
+        self.assertAlmostEqual(result, app.EMISSION_FACTORS["electricity_kwh"], places=6)
+
+    def test_get_electricity_factor_positive_float(self):
+        """
+        get_electricity_factor() must always return a strictly positive float
+        regardless of API availability.
+        """
+        with patch.dict(__import__('os').environ, {"CO2_SIGNAL_API_KEY": ""}):
+            factor = app.get_electricity_factor()
+        self.assertIsInstance(factor, float)
+        self.assertGreater(factor, 0)
+
+    def test_fallback_on_requests_error(self):
+        """
+        If requests raises an exception during the API call,
+        the function must return the static factor without crashing.
+        """
+        import os
+        import unittest.mock as mock
+
+        fake_requests = mock.MagicMock()
+        fake_requests.get.side_effect = Exception("Network unreachable")
+
+        with patch.dict(os.environ, {"CO2_SIGNAL_API_KEY": "fake_key_123"}):
+            with patch.dict(__import__('sys').modules, {"requests": fake_requests}):
+                # Re-run the fetch with our mocked requests
+                result = app.fetch_live_electricity_factor()
+        # Must fall back to static value
+        self.assertAlmostEqual(result, app.EMISSION_FACTORS["electricity_kwh"], places=6)
+
+    def test_static_factor_value_unchanged(self):
+        """Static electricity_kwh factor must still equal specification (0.385)."""
+        self.assertEqual(app.EMISSION_FACTORS["electricity_kwh"], 0.385)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
