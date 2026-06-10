@@ -1,32 +1,54 @@
 """
-app.py — Carbon Footprint Awareness Platform
-Core Engine: Parses structured emission tokens, validates inputs,
-and computes carbon output using a local emission factor matrix.
+app.py — Carbon Footprint Awareness Platform  v2.0
+====================================================
+Enterprise-grade emission tracking engine.
 
-Token Format:  CAT=[category]|TYPE=[sub_type]|VAL=[metric]
+Modules:
+  1. Emission Factor Matrix & Anomaly Audit Layer
+  2. Session Ledger Manager  (persistent JSON storage + analytics)
+  3. Multi-token Interactive Prompt Parser
+  4. Graceful Fallback Shell  (global error containment)
+
+Single-token format : CAT=[category]|TYPE=[sub_type]|VAL=[metric]
+Multi-token format  : <token1>;<token2>;<token3>
 """
 
+import json
+import sys
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+
 # ─────────────────────────────────────────────────────────────────────────────
-# EMISSION FACTOR MATRIX  (kg CO₂e per unit)
-# Source: IPCC / UK BEIS / EPA publicly available averages
+# MODULE 1 — EMISSION FACTOR MATRIX & ANOMALY AUDIT LAYER
 # ─────────────────────────────────────────────────────────────────────────────
+
+# Emission factors (kg CO₂e per unit). Source: IPCC / UK BEIS / US EPA.
 EMISSION_FACTORS: dict[str, float] = {
-    "gas_car_km":   0.121,   # kg CO₂e per km — petrol/gasoline vehicle
-    "ev_car_km":    0.025,   # kg CO₂e per km — battery electric vehicle
-    "transit_km":   0.045,   # kg CO₂e per km — public transit (bus/rail avg)
-    "electricity_kwh": 0.385,# kg CO₂e per kWh — average grid electricity
-    "meat_meal":    2.500,   # kg CO₂e per meal — meat-based meal
-    "veggie_meal":  0.600,   # kg CO₂e per meal — plant-based meal
+    "gas_car_km":      0.121,
+    "ev_car_km":       0.025,
+    "transit_km":      0.045,
+    "electricity_kwh": 0.385,
+    "meat_meal":       2.500,
+    "veggie_meal":     0.600,
 }
 
-# Valid token options — used for validation
+# Healthy daily-use baselines — values above these trigger ANOMALY_WARNING.
+ANOMALY_THRESHOLDS: dict[str, float] = {
+    "gas_car":     500.0,   # km  — daily driving >500 km flagged
+    "ev_car":      500.0,   # km  — same distance threshold
+    "transit":     300.0,   # km  — public transit >300 km/day
+    "electricity": 100.0,   # kWh — residential >100 kWh/day
+    "meat_meal":     5.0,   # meals — >5 meat meals/day
+    "veggie_meal":  10.0,   # meals — >10 veggie meals/day
+}
+
 VALID_CATEGORIES: set[str] = {"km", "kwh", "meal"}
-VALID_TYPES: set[str]       = {
+VALID_TYPES: set[str] = {
     "gas_car", "ev_car", "transit",
     "electricity", "meat_meal", "veggie_meal",
 }
 
-# Maps CAT+TYPE → emission factor key
 FACTOR_KEY_MAP: dict[tuple[str, str], str] = {
     ("km",   "gas_car"):     "gas_car_km",
     ("km",   "ev_car"):      "ev_car_km",
@@ -36,69 +58,62 @@ FACTOR_KEY_MAP: dict[tuple[str, str], str] = {
     ("meal", "veggie_meal"): "veggie_meal",
 }
 
+# ── Ledger path (runtime file — gitignored) ──────────────────────────────────
+LEDGER_PATH = Path(__file__).parent / "carbon_ledger.json"
 
-# ─────────────────────────────────────────────────────────────────────────────
-# INPUT VALIDATION
-# ─────────────────────────────────────────────────────────────────────────────
+
 class ValidationError(ValueError):
-    """Raised when a token fails validation checks."""
+    """Raised when a token fails schema or value validation."""
 
+
+# ─────────────────────────────────────────────────────────────────────────────
+# VALIDATION HELPERS
+# ─────────────────────────────────────────────────────────────────────────────
 
 def validate_value(raw_val: str) -> float:
     """
-    Safely cast a raw string metric to a positive float.
-
-    Args:
-        raw_val: The raw string extracted from the token (e.g. '45').
-
-    Returns:
-        A valid positive float.
+    Safely cast raw string to a strictly positive float.
 
     Raises:
-        ValidationError: If the value is non-numeric or negative/zero.
+        ValidationError: Non-numeric, zero, or negative input.
     """
     try:
         value = float(raw_val)
     except (ValueError, TypeError):
         raise ValidationError(
-            f"Invalid value '{raw_val}': must be a numeric (int or float)."
+            f"Invalid value '{raw_val}': must be numeric (int or float)."
         )
     if value <= 0:
         raise ValidationError(
-            f"Invalid value '{value}': must be a positive number greater than zero."
+            f"Invalid value '{value}': must be strictly positive (> 0)."
         )
     return value
 
 
 def validate_token(cat: str, sub_type: str, raw_val: str) -> tuple[str, str, float]:
     """
-    Full token validation: checks category, sub_type, value, and compatibility.
-
-    Args:
-        cat:     The CAT field string (e.g. 'km').
-        sub_type: The TYPE field string (e.g. 'gas_car').
-        raw_val: The VAL field string (e.g. '45').
+    Validate all three token fields and their cross-field compatibility.
 
     Returns:
-        Tuple of (cat, sub_type, validated_float_value).
+        Tuple (cat, sub_type, value) — all normalised and verified.
 
     Raises:
-        ValidationError: On any invalid field.
+        ValidationError: On any invalid or incompatible field.
     """
     cat      = cat.strip().lower()
     sub_type = sub_type.strip().lower()
 
     if cat not in VALID_CATEGORIES:
         raise ValidationError(
-            f"Unknown category '{cat}'. Valid options: {sorted(VALID_CATEGORIES)}"
+            f"Unknown category '{cat}'. Valid: {sorted(VALID_CATEGORIES)}"
         )
     if sub_type not in VALID_TYPES:
         raise ValidationError(
-            f"Unknown sub-type '{sub_type}'. Valid options: {sorted(VALID_TYPES)}"
+            f"Unknown sub-type '{sub_type}'. Valid: {sorted(VALID_TYPES)}"
         )
     if (cat, sub_type) not in FACTOR_KEY_MAP:
         raise ValidationError(
-            f"Incompatible combination: CAT='{cat}' with TYPE='{sub_type}'."
+            f"Incompatible combination CAT='{cat}' with TYPE='{sub_type}'."
         )
 
     value = validate_value(raw_val)
@@ -108,44 +123,55 @@ def validate_token(cat: str, sub_type: str, raw_val: str) -> tuple[str, str, flo
 # ─────────────────────────────────────────────────────────────────────────────
 # CARBON CALCULATOR
 # ─────────────────────────────────────────────────────────────────────────────
+
 def calculate_carbon(cat: str, sub_type: str, value: float) -> float:
     """
-    Compute total carbon output for a single activity.
-
-    Args:
-        cat:      Validated category string.
-        sub_type: Validated sub-type string.
-        value:    Validated positive float metric.
+    Compute total carbon emission for one activity entry.
 
     Returns:
-        Carbon emission in kg CO₂e (rounded to 4 decimal places).
+        kg CO₂e, rounded to 4 decimal places.
     """
     factor_key = FACTOR_KEY_MAP[(cat, sub_type)]
-    factor     = EMISSION_FACTORS[factor_key]
-    return round(value * factor, 4)
+    return round(value * EMISSION_FACTORS[factor_key], 4)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# TOKEN PARSER
+# ANOMALY AUDIT LAYER
 # ─────────────────────────────────────────────────────────────────────────────
-def parse_token(token_string: str) -> dict:
+
+def audit_anomaly(sub_type: str, value: float) -> str | None:
     """
-    Parse a structured emission token string into its component fields.
-
-    Expected format: CAT=[category]|TYPE=[sub_type]|VAL=[metric]
-
-    Args:
-        token_string: Raw token string from the extraction engine.
+    Compare a metric value against its healthy daily baseline.
 
     Returns:
-        Dictionary with keys: cat, sub_type, value, carbon_kg, factor_key.
+        "ANOMALY_WARNING" string if threshold exceeded, else None.
+    """
+    threshold = ANOMALY_THRESHOLDS.get(sub_type)
+    if threshold is not None and value > threshold:
+        return "ANOMALY_WARNING"
+    return None
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# MODULE 3 — MULTI-TOKEN PROMPT PARSER
+# ─────────────────────────────────────────────────────────────────────────────
+
+def parse_single_token(token_string: str) -> dict:
+    """
+    Parse one structured emission token  (CAT=...|TYPE=...|VAL=...).
+
+    Returns:
+        Dict with keys: cat, sub_type, value, carbon_kg,
+                        factor_key, factor, anomaly_flag.
 
     Raises:
-        ValidationError: If the token is malformed or fields are invalid.
+        ValidationError: On malformed or invalid token.
     """
     token_string = token_string.strip()
-    parts = token_string.split("|")
+    if not token_string:
+        raise ValidationError("Empty token string received.")
 
+    parts = token_string.split("|")
     if len(parts) != 3:
         raise ValidationError(
             f"Malformed token '{token_string}': expected exactly 3 pipe-separated fields."
@@ -160,66 +186,253 @@ def parse_token(token_string: str) -> dict:
         key, _, val = part.partition("=")
         fields[key.strip().upper()] = val.strip()
 
-    required = {"CAT", "TYPE", "VAL"}
-    missing  = required - fields.keys()
+    missing = {"CAT", "TYPE", "VAL"} - fields.keys()
     if missing:
-        raise ValidationError(
-            f"Token missing required fields: {missing}"
-        )
+        raise ValidationError(f"Token missing required fields: {missing}")
 
     cat, sub_type, value = validate_token(
         fields["CAT"], fields["TYPE"], fields["VAL"]
     )
     carbon_kg  = calculate_carbon(cat, sub_type, value)
     factor_key = FACTOR_KEY_MAP[(cat, sub_type)]
+    anomaly    = audit_anomaly(sub_type, value)
 
     return {
-        "cat":        cat,
-        "sub_type":   sub_type,
-        "value":      value,
-        "carbon_kg":  carbon_kg,
-        "factor_key": factor_key,
-        "factor":     EMISSION_FACTORS[factor_key],
+        "cat":         cat,
+        "sub_type":    sub_type,
+        "value":       value,
+        "carbon_kg":   carbon_kg,
+        "factor_key":  factor_key,
+        "factor":      EMISSION_FACTORS[factor_key],
+        "anomaly_flag": anomaly,
     }
 
 
+def parse_token(token_string: str) -> dict:
+    """
+    Alias kept for backward-compatibility with v1 test suite.
+    Delegates to parse_single_token.
+    """
+    return parse_single_token(token_string)
+
+
+def parse_multi_token(raw_input: str) -> list[dict]:
+    """
+    Parse a semicolon-delimited string of emission tokens.
+
+    Format: CAT=km|TYPE=gas_car|VAL=40;CAT=meal|TYPE=meat_meal|VAL=2
+
+    Returns:
+        List of parsed result dicts. Individual token errors are caught
+        and returned inline as error-dicts rather than aborting the batch.
+    """
+    raw_input = raw_input.strip()
+    if not raw_input:
+        raise ValidationError("Empty multi-token input.")
+
+    token_strings = [t.strip() for t in raw_input.split(";") if t.strip()]
+    results: list[dict] = []
+
+    for token_str in token_strings:
+        try:
+            results.append(parse_single_token(token_str))
+        except ValidationError as exc:
+            sys.stderr.write(f"[PARSE ERROR] Token '{token_str}': {exc}\n")
+            results.append({"error": str(exc), "raw_token": token_str})
+
+    return results
+
+
 # ─────────────────────────────────────────────────────────────────────────────
-# CLI EXECUTION BLOCK
+# MODULE 2 — SESSION LEDGER MANAGER
 # ─────────────────────────────────────────────────────────────────────────────
+
+def _load_ledger() -> list[dict]:
+    """Read and return the full ledger list from disk. Creates file if absent."""
+    if not LEDGER_PATH.exists():
+        _save_ledger([])
+        return []
+    try:
+        with LEDGER_PATH.open("r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        if not isinstance(data, list):
+            sys.stderr.write(
+                "[LEDGER WARNING] Unexpected root type — resetting ledger.\n"
+            )
+            return []
+        return data
+    except json.JSONDecodeError as exc:
+        sys.stderr.write(f"[LEDGER ERROR] JSON decode failed: {exc} — resetting.\n")
+        return []
+
+
+def _save_ledger(entries: list[dict]) -> None:
+    """Persist the entries list to disk atomically via a temp file."""
+    tmp_path = LEDGER_PATH.with_suffix(".tmp")
+    try:
+        with tmp_path.open("w", encoding="utf-8") as fh:
+            json.dump(entries, fh, indent=2, ensure_ascii=False)
+        tmp_path.replace(LEDGER_PATH)
+    except OSError as exc:
+        sys.stderr.write(f"[LEDGER ERROR] Write failed: {exc}\n")
+        raise
+
+
+def write_entry(
+    parsed_result: dict,
+    user_id: str = "anonymous",
+) -> dict:
+    """
+    Persist a single parsed emission result to the JSON ledger.
+
+    Args:
+        parsed_result: Output dict from parse_single_token().
+        user_id:       Identifier for the session user.
+
+    Returns:
+        The full ledger entry that was written (including entry_id).
+    """
+    entries = _load_ledger()
+
+    entry: dict = {
+        "entry_id":    str(uuid.uuid4()),
+        "user_id":     user_id,
+        "timestamp":   datetime.now(timezone.utc).isoformat(),
+        "category":    parsed_result["cat"],
+        "sub_type":    parsed_result["sub_type"],
+        "metric":      parsed_result["value"],
+        "calculated_co2": parsed_result["carbon_kg"],
+        "anomaly_flag":   parsed_result.get("anomaly_flag"),
+    }
+
+    entries.append(entry)
+    _save_ledger(entries)
+    return entry
+
+
+def get_user_history(user_id: str) -> list[dict]:
+    """
+    Retrieve all ledger entries for a given user_id.
+
+    Returns:
+        Filtered list of entry dicts, oldest first.
+    """
+    return [e for e in _load_ledger() if e.get("user_id") == user_id]
+
+
+def get_weekly_totals(user_id: str) -> dict[str, float]:
+    """
+    Aggregate a user's carbon output by ISO-week number.
+
+    Returns:
+        Dict mapping "YYYY-Www" → total kg CO₂e for that week.
+    """
+    history = get_user_history(user_id)
+    weekly: dict[str, float] = {}
+
+    for entry in history:
+        try:
+            dt = datetime.fromisoformat(entry["timestamp"])
+        except (ValueError, KeyError):
+            continue
+        week_key = f"{dt.isocalendar().year}-W{dt.isocalendar().week:02d}"
+        weekly[week_key] = round(
+            weekly.get(week_key, 0.0) + entry.get("calculated_co2", 0.0), 4
+        )
+
+    return weekly
+
+
+def get_total_co2(user_id: str) -> float:
+    """Return the cumulative lifetime CO₂e for a user (kg)."""
+    return round(
+        sum(e.get("calculated_co2", 0.0) for e in get_user_history(user_id)), 4
+    )
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# MODULE 4 — GRACEFUL FALLBACK SHELL (CLI)
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _print_result(result: dict) -> None:
+    """Pretty-print a single parsed emission result to stdout."""
+    if "error" in result:
+        print(f"  ✘  Parse Error : {result['error']}")
+        return
+    flag = f"  ⚠  {result['anomaly_flag']}" if result.get("anomaly_flag") else ""
+    print(f"  ✔  {result['sub_type'].replace('_', ' ').title():20s}"
+          f"  {result['value']:>8.2f} {result['cat']:<4s}"
+          f"  →  {result['carbon_kg']:>7.4f} kg CO₂e"
+          f"{flag}")
+
+
 def main() -> None:
     """
-    Interactive CLI loop. Reads structured tokens from stdin and prints
-    carbon results. Type 'quit' or 'exit' to stop.
+    Interactive multi-token CLI loop with graceful error handling.
+    Reads semicolon-delimited token strings from stdin and persists results.
     """
-    print("=" * 60)
-    print("  Carbon Footprint Awareness Platform — Core Engine v1.0")
-    print("=" * 60)
-    print("  Token format: CAT=[category]|TYPE=[sub_type]|VAL=[value]")
+    print("=" * 70)
+    print("  Carbon Footprint Awareness Platform — Engine v2.0")
+    print("=" * 70)
+    print("  Single : CAT=km|TYPE=gas_car|VAL=40")
+    print("  Multi  : CAT=km|TYPE=gas_car|VAL=40;CAT=meal|TYPE=meat_meal|VAL=2")
+    print("  Type 'history <user_id>' to view ledger totals.")
     print("  Type 'quit' to exit.\n")
+
+    current_user = "cli_user"
 
     while True:
         try:
-            raw_input = input("Enter token > ").strip()
+            raw = input("Token > ").strip()
         except (EOFError, KeyboardInterrupt):
             print("\nSession ended.")
             break
 
-        if raw_input.lower() in {"quit", "exit", "q"}:
-            print("Goodbye.")
-            break
-        if not raw_input:
+        if not raw:
             continue
 
+        if raw.lower() in {"quit", "exit", "q"}:
+            print("Goodbye.")
+            break
+
+        # ── history command ───────────────────────────────────────────────────
+        if raw.lower().startswith("history"):
+            parts = raw.split()
+            uid   = parts[1] if len(parts) > 1 else current_user
+            try:
+                totals = get_weekly_totals(uid)
+                total  = get_total_co2(uid)
+                print(f"\n  User: {uid}")
+                if totals:
+                    for week, kg in sorted(totals.items()):
+                        print(f"    {week}  →  {kg:.4f} kg CO₂e")
+                else:
+                    print("    No ledger entries found.")
+                print(f"  Lifetime total: {total:.4f} kg CO₂e\n")
+            except Exception as exc:
+                sys.stderr.write(f"[HISTORY ERROR] {exc}\n")
+            continue
+
+        # ── token parsing ─────────────────────────────────────────────────────
         try:
-            result = parse_token(raw_input)
-            print(f"\n  ✔  Activity   : {result['sub_type'].replace('_', ' ').title()}")
-            print(f"     Quantity   : {result['value']} {result['cat']}")
-            print(f"     EF         : {result['factor']} kg CO₂e / {result['cat']}")
-            print(f"     Carbon Out : {result['carbon_kg']} kg CO₂e\n")
-        except ValidationError as err:
-            print(f"\n  ✘  Validation Error: {err}\n")
-        except Exception as err:
-            print(f"\n  ✘  Unexpected Error: {err}\n")
+            results = parse_multi_token(raw)
+            print()
+            for r in results:
+                _print_result(r)
+                if "error" not in r:
+                    try:
+                        write_entry(r, user_id=current_user)
+                    except Exception as exc:
+                        sys.stderr.write(f"[LEDGER WRITE ERROR] {exc}\n")
+            batch_co2 = sum(
+                r.get("carbon_kg", 0.0) for r in results if "error" not in r
+            )
+            print(f"\n  Batch Total : {batch_co2:.4f} kg CO₂e\n")
+
+        except ValidationError as exc:
+            sys.stderr.write(f"[VALIDATION ERROR] {exc}\n")
+        except Exception as exc:
+            sys.stderr.write(f"[FATAL ERROR] Unexpected: {exc}\n")
 
 
 if __name__ == "__main__":

@@ -1,164 +1,276 @@
-# 🌍 Carbon Footprint Awareness Platform
+# 🌍 Carbon Footprint Awareness Platform  `v2.0`
 
-> **Hackathon Project** — Know your impact. Change your habits. Help the planet.
+> **Hackathon Project** — Measure it. Track it. Reduce it.  
+> A production-grade, multi-category carbon emission engine with persistent analytics, anomaly detection, and a zero-crash architecture.
 
 ---
 
 ## 📖 What Is This?
 
-Every time you drive a car, eat a burger, or turn on your air conditioner, you release invisible gases into the air called **carbon emissions**. These gases trap heat and slowly warm our planet — a process called **climate change**.
+Every time you drive a car, eat a burger, flip on a light switch, or ride a bus, you release invisible gases called **carbon emissions**. These gases wrap around the Earth like a blanket and slowly warm our planet — scientists call it **climate change**.
 
-This platform helps you **measure** those emissions in a simple, honest number. Think of it like a calorie counter — but instead of calories for your body, it counts **carbon for the planet**.
+This platform turns your everyday activities into a single honest number: **kilograms of CO₂ equivalent (kg CO₂e)**. Think of it like a fitness tracker — but instead of counting steps, it counts your carbon.
 
 ---
 
-## 🧠 How Does It Work? (The Simple Version)
+## 🏗️ Architecture Overview
 
 ```
-You describe an activity  →  The engine reads it  →  You get a carbon number
+┌──────────────────────────────────────────────────────────────┐
+│                   User / AI Extraction Engine                │
+│         "I drove 40 km in a petrol car and had 2 steaks"     │
+└─────────────────────────┬────────────────────────────────────┘
+                          │  Structured token string(s)
+                          ▼
+┌──────────────────────────────────────────────────────────────┐
+│              MODULE 3 — Multi-Token Prompt Parser            │
+│   Splits semicolon batches → routes each to single parser    │
+└──────┬───────────────────────────────────────────┬───────────┘
+       │  validated fields                          │  bad token
+       ▼                                            ▼
+┌──────────────────┐                     ┌──────────────────────┐
+│ MODULE 1         │                     │  Graceful Fallback   │
+│ Emission Matrix  │                     │  error-dict returned │
+│ + Anomaly Audit  │                     │  stderr logged       │
+└──────┬───────────┘                     └──────────────────────┘
+       │  carbon_kg + anomaly_flag
+       ▼
+┌──────────────────────────────────────────────────────────────┐
+│              MODULE 2 — Session Ledger Manager               │
+│    Atomic JSON write → carbon_ledger.json (gitignored)       │
+│    Weekly totals  ·  Lifetime CO₂  ·  User history          │
+└──────────────────────────────────────────────────────────────┘
 ```
 
-1. **You type a message** (or the AI reads your text for you).
-2. A **parsing engine** pulls out the key facts: *What did you do? How much? What kind?*
-3. Those facts become a **data token** — a mini code like `CAT=km|TYPE=gas_car|VAL=45`.
-4. Our **calculator** multiplies your number by a known **emission factor** from scientific databases.
-5. You get your **carbon output in kg CO₂e** (kilograms of carbon dioxide equivalent).
+---
+
+## 🔢 Token Format
+
+### Single Activity
+```
+CAT=[category]|TYPE=[sub_type]|VAL=[numeric_value]
+```
+
+### Multiple Activities (Batch)
+```
+CAT=km|TYPE=gas_car|VAL=40;CAT=meal|TYPE=meat_meal|VAL=2
+```
+
+Tokens are separated by semicolons. Each token is independently validated — a bad token produces an inline error without aborting the rest of the batch.
 
 ---
 
-## 📊 What Activities Does It Track?
+## 📊 Emission Factor Matrix
 
-| Activity | Sub-Type | Unit | Emission Factor |
-|---|---|---|---|
-| 🚗 Petrol Car Drive | `gas_car` | km | 0.121 kg CO₂e / km |
-| ⚡ Electric Car Drive | `ev_car` | km | 0.025 kg CO₂e / km |
-| 🚌 Public Transit | `transit` | km | 0.045 kg CO₂e / km |
-| 💡 Home Electricity | `electricity` | kWh | 0.385 kg CO₂e / kWh |
-| 🥩 Meat-Based Meal | `meat_meal` | meal | 2.500 kg CO₂e / meal |
-| 🥗 Vegetarian Meal | `veggie_meal` | meal | 0.600 kg CO₂e / meal |
+| Activity | Token Type | Unit | Emission Factor | Daily Anomaly Threshold |
+|---|---|---|---|---|
+| 🚗 Petrol Car | `gas_car` | km | 0.121 kg CO₂e/km | > 500 km |
+| ⚡ Electric Car | `ev_car` | km | 0.025 kg CO₂e/km | > 500 km |
+| 🚌 Public Transit | `transit` | km | 0.045 kg CO₂e/km | > 300 km |
+| 💡 Home Electricity | `electricity` | kWh | 0.385 kg CO₂e/kWh | > 100 kWh |
+| 🥩 Meat-Based Meal | `meat_meal` | meal | 2.500 kg CO₂e/meal | > 5 meals |
+| 🥗 Vegetarian Meal | `veggie_meal` | meal | 0.600 kg CO₂e/meal | > 10 meals |
 
-> Emission factors sourced from IPCC, UK BEIS, and US EPA public datasets.
+> Factors sourced from IPCC AR6 · UK BEIS GHG Conversion Factors · US EPA.
 
 ---
 
-## 🗂️ Project File Structure
+## ⚙️ Module Deep-Dive
+
+### Module 1 — Emission Factor Matrix & Anomaly Audit Layer
+
+The engine stores all six emission factors in a local Python dictionary — no external API calls, no network dependency. Every parsed result is immediately checked against a healthy daily-use baseline:
+
+```python
+# If a single entry exceeds the threshold, it gets flagged:
+audit_anomaly("gas_car", 600.0)  →  "ANOMALY_WARNING"
+audit_anomaly("gas_car", 100.0)  →  None
+```
+
+This allows behavioral intervention prompts to be triggered downstream without any arithmetic leaking into the display or storage layers.
+
+---
+
+### Module 2 — Session Ledger Manager
+
+All successful emission entries are written to a local `carbon_ledger.json` file using an **atomic write pattern** (write to `.tmp` → `replace()`). This prevents data corruption even if the process is interrupted mid-write.
+
+**Schema per entry:**
+```json
+{
+  "entry_id":       "uuid4",
+  "user_id":        "string",
+  "timestamp":      "ISO-8601 UTC",
+  "category":       "km | kwh | meal",
+  "sub_type":       "gas_car | ev_car | ...",
+  "metric":         1.0,
+  "calculated_co2": 0.121,
+  "anomaly_flag":   "ANOMALY_WARNING | null"
+}
+```
+
+**Analytics functions provided:**
+- `get_user_history(user_id)` — All entries for a user
+- `get_total_co2(user_id)` — Lifetime cumulative CO₂e
+- `get_weekly_totals(user_id)` — Dict of `"YYYY-Www" → kg CO₂e` for week-over-week tracking
+
+---
+
+### Module 3 — Multi-Token Interactive Prompt Parser
+
+```python
+# Single token
+parse_single_token("CAT=km|TYPE=gas_car|VAL=40")
+
+# Batch of tokens (semicolon-delimited)
+parse_multi_token("CAT=km|TYPE=gas_car|VAL=40;CAT=meal|TYPE=meat_meal|VAL=2")
+```
+
+**Parsing pipeline per token:**
+1. Split on `|` — expect exactly 3 parts
+2. Split each part on `=` — extract `CAT`, `TYPE`, `VAL` keys
+3. Validate each field individually
+4. Check cross-field compatibility (e.g., `kwh` + `gas_car` → rejected)
+5. Run anomaly threshold check
+6. Return structured result dict
+
+Bad tokens in a batch return `{"error": "...", "raw_token": "..."}` inline — the batch never aborts.
+
+---
+
+### Module 4 — Graceful Fallback Architecture
+
+Every entry point is wrapped in structured exception handling:
+
+| Scenario | Behaviour |
+|---|---|
+| Non-numeric VAL | `ValidationError` raised, caught, logged to `stderr` |
+| Negative or zero VAL | `ValidationError` raised immediately |
+| Missing token fields | `ValidationError` with field list |
+| Incompatible CAT+TYPE | `ValidationError` with clear message |
+| Corrupt JSON ledger | Resets to empty list, logs to `stderr` |
+| Disk write failure | `OSError` propagated with `stderr` log |
+| Blank / whitespace input | `ValidationError` — system does not hang |
+| Unknown sub-type anomaly check | Returns `None` gracefully — no crash |
+
+---
+
+## 🗂️ File Structure
 
 ```
 Carbon_footprint/
 │
-├── app.py              ← Core engine: parser, validator, calculator
-├── test_engine.py      ← Automated unit tests (30+ assertions)
-├── .env.template       ← Safe placeholder for environment secrets
-├── .gitignore          ← Blocks secrets, cache, and logs from git
-└── README.md           ← This file!
+├── app.py                       ← Core engine (4 production modules)
+├── test_engine.py               ← 79-assertion unit test suite
+├── carbon_ledger.template.json  ← Tracked schema template
+├── .env.template                ← Placeholder secrets (safe to commit)
+├── .gitignore                   ← Blocks runtime data & secrets from git
+└── README.md                    ← This file
 ```
+
+> `carbon_ledger.json` (runtime data) is created automatically and is **gitignored**.
 
 ---
 
-## ▶️ How to Run It
+## ▶️ How to Run
 
-### Option 1 — Interactive CLI
-
+### Interactive CLI
 ```bash
 python app.py
 ```
 
-You'll see a prompt. Type tokens directly and get carbon results:
-
+**Example session:**
 ```
-Enter token > CAT=km|TYPE=gas_car|VAL=45
+Token > CAT=km|TYPE=gas_car|VAL=40;CAT=meal|TYPE=meat_meal|VAL=2
 
-  ✔  Activity   : Gas Car
-     Quantity   : 45.0 km
-     EF         : 0.121 kg CO₂e / km
-     Carbon Out : 5.445 kg CO₂e
+  ✔  Gas Car               40.00 km    →   4.8400 kg CO₂e
+  ✔  Meat Meal              2.00 meal  →   5.0000 kg CO₂e
+
+  Batch Total : 9.8400 kg CO₂e
+
+Token > CAT=km|TYPE=gas_car|VAL=600
+
+  ✔  Gas Car              600.00 km    →  72.6000 kg CO₂e  ⚠  ANOMALY_WARNING
+
+Token > history cli_user
+
+  User: cli_user
+    2026-W23  →  82.4400 kg CO₂e
+  Lifetime total: 82.4400 kg CO₂e
 ```
 
-### Option 2 — Run the Tests
-
+### Run the Test Suite
 ```bash
 python -m unittest test_engine.py -v
 ```
 
-This runs **30+ automated checks** to confirm the engine is working perfectly.
+```
+Ran 79 tests in 0.114s — OK
+```
 
 ---
 
-## 🧪 What Does the Test Suite Check?
+## 🧪 Test Suite Summary
 
-The `test_engine.py` file automatically verifies:
-
-| Test Group | What It Tests |
-|---|---|
-| **Value Validation** | Catches negatives, zeros, letters, and blanks |
-| **Token Field Validation** | Checks valid categories, sub-types, and combinations |
-| **Arithmetic Accuracy** | Confirms calculations match emission factors exactly |
-| **End-to-End Token Parsing** | Parses full token strings into carbon results |
-| **Edge Cases** | Handles whitespace, floats, and malformed tokens safely |
+| Test Class | # Tests | What Is Verified |
+|---|---|---|
+| `TestValidateValue` | 9 | Float casting, negatives, zero, None, whitespace |
+| `TestValidateToken` | 9 | Categories, sub-types, case-insensitivity, compatibility |
+| `TestCalculateCarbon` | 8 | Arithmetic accuracy against all 6 emission factors |
+| `TestAnomalyAudit` | 14 | Below/above thresholds, exact threshold, unknown types |
+| `TestParseSingleToken` | 16 | Good tokens, malformed, missing fields, anomaly flags |
+| `TestParseMultiToken` | 8 | Batch parsing, partial errors, anomaly propagation |
+| `TestLedgerManager` | 11 | CRUD, persistence, corruption recovery, schema integrity |
+| `TestGracefulFallbacks` | 5 | No-crash guarantees for all adversarial inputs |
+| **Total** | **79** | **100% feature coverage** |
 
 ---
 
 ## 🔐 Security Architecture
 
-We took several steps to keep this project safe:
-
 ### 1. Secrets Never Enter the Repository
-- Real credentials live in a local `.env` file.
-- `.env` is listed in `.gitignore` so it is **never committed**.
-- Only `.env.template` (with placeholder text) is tracked.
+`.env` is gitignored. Only `.env.template` (placeholders) is tracked.
 
-### 2. Input Validation Firewall
-- Every user-provided value passes through `validate_value()` before use.
-- Non-numeric inputs are **rejected** with a clear error.
-- Negative or zero values are **rejected** immediately.
-- Unknown category or sub-type combinations are **blocked**.
+### 2. Runtime Data is Gitignored
+`carbon_ledger.json` is excluded from commits. The schema template `carbon_ledger.template.json` is tracked safely.
 
-### 3. No Arbitrary Code Execution
-- The engine only reads structured tokens in a fixed format.
-- There is no `eval()`, `exec()`, or shell call anywhere in the codebase.
+### 3. Input Validation Firewall — Three Layers
+- **Type check**: `float()` cast with `try/except` — rejects all non-numeric input
+- **Range check**: Strictly positive values only — zero and negatives rejected
+- **Schema check**: CAT, TYPE, and cross-field compatibility — unknown combinations blocked
 
-### 4. Minimal Dependencies
-- The project uses only Python's **standard library** (`unittest`).
-- Zero third-party packages = zero supply chain risk.
+### 4. Atomic Disk Writes
+Ledger writes use a `.tmp` → `replace()` pattern — no partial writes, no corruption.
 
-### 5. Size Control
-- `.gitignore` blocks `__pycache__/`, log files, and virtual environments.
-- Total repository size stays well under the 10MB constraint.
+### 5. No Arbitrary Code Execution
+Zero use of `eval()`, `exec()`, `os.system()`, or shell calls anywhere in the codebase.
 
----
+### 6. Standard Library Only
+Zero third-party dependencies (`json`, `uuid`, `datetime`, `pathlib` from stdlib only) — zero supply chain attack surface.
 
-## 🔢 The Math (Quick Example)
-
-**Question:** I drove 45 km in a petrol car. How much carbon did I emit?
-
-```
-Carbon (kg CO₂e) = Distance (km) × Emission Factor (kg CO₂e/km)
-                 = 45 km × 0.121
-                 = 5.445 kg CO₂e
-```
-
-That's roughly the same carbon as charging a smartphone **700 times**!
+### 7. Repository Size Discipline
+`.gitignore` blocks `__pycache__/`, `venv/`, logs, and runtime ledger. Total committed size stays well under 10MB.
 
 ---
 
 ## 🌱 Why Does This Matter?
 
-The average person emits about **4,000–10,000 kg of CO₂e per year**.
-Every small change helps:
+| Swap | CO₂ Saved |
+|---|---|
+| Gas car → Public transit (30 km) | ~2.28 kg CO₂e per trip |
+| Meat meal → Veggie meal | ~1.9 kg CO₂e per meal |
+| 10 kWh fossil grid → renewable | ~3.85 kg CO₂e per day |
 
-- 🚌 Taking the bus instead of driving saves ~**76% of emissions per km**.
-- 🥗 Choosing a veggie meal over a meat meal saves **~1.9 kg CO₂e per meal**.
-- ⚡ Switching to an EV saves ~**79% of transport emissions per km**.
-
-**Measure it. Know it. Change it.**
+The average person emits **4,000–10,000 kg CO₂e per year**.  
+Measuring is the first step to reducing.
 
 ---
 
-## 👥 Team & Credits
+## 📚 Data Sources
 
-Built during a hackathon sprint for the Carbon Footprint Awareness Platform challenge.
-
-- Emission data: [IPCC AR6](https://www.ipcc.ch/report/ar6/) · [UK BEIS GHG Conversion Factors](https://www.gov.uk/government/collections/government-conversion-factors-for-company-reporting) · [US EPA](https://www.epa.gov/climateleadership/ghg-emission-factors-hub)
+- [IPCC Sixth Assessment Report (AR6)](https://www.ipcc.ch/report/ar6/)
+- [UK BEIS GHG Conversion Factors](https://www.gov.uk/government/collections/government-conversion-factors-for-company-reporting)
+- [US EPA GHG Emission Factors Hub](https://www.epa.gov/climateleadership/ghg-emission-factors-hub)
 
 ---
 

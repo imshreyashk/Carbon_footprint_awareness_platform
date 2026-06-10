@@ -1,0 +1,6 @@
+{
+  "_schema_version": "2.0",
+  "_description": "Carbon Footprint Awareness Platform — Local JSON Ledger Template",
+  "_note": "This file is the tracked template. Runtime data is written to carbon_ledger.json which is gitignored.",
+  "entries": []
+}

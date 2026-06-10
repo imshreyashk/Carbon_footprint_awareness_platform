@@ -12,13 +12,18 @@ __pycache__/
 .env.*
 !.env.template
 
-# === Logs & Temp Files ===
+# === Logs & Runtime Files ===
 *.log
 *.logs
 logs/
 log/
 *.tmp
 *.temp
+
+# === Runtime Ledger Data (live data — not committed) ===
+# The template 'carbon_ledger.template.json' IS tracked.
+# The live runtime file 'carbon_ledger.json' is NOT tracked.
+carbon_ledger.json
 
 # === OS Artifacts ===
 .DS_Store
