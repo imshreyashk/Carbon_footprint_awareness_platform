@@ -1,13 +1,16 @@
 """
-ui.py — Carbon Footprint Awareness Platform  v4.0
+ui.py — Carbon Footprint Awareness Platform  v5.0
 Streamlit Web Dashboard
 
 Run: streamlit run ui.py
 """
 
+import logging
 import pandas as pd
 import streamlit as st
-from datetime import datetime
+import threading
+import uuid
+from datetime import datetime, timezone
 
 from app import (
     ANOMALY_THRESHOLDS,
@@ -20,6 +23,11 @@ from app import (
     parse_multi_token,
     write_entry,
 )
+
+
+
+logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
+logger = logging.getLogger(__name__)
 
 # ─────────────────────────────────────────────────────────────────────────────
 # PAGE CONFIG
@@ -242,6 +250,24 @@ def _build_weekly_df(weekly: dict[str, float]) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+def get_memory_weekly_totals(history: list[dict]) -> dict[str, float]:
+    """Calculate weekly totals from memory state instead of disk."""
+    weekly: dict[str, float] = {}
+    for entry in history:
+        try:
+            dt = datetime.fromisoformat(entry["timestamp"])
+        except (ValueError, KeyError):
+            continue
+        week_key = f"{dt.isocalendar().year}-W{dt.isocalendar().week:02d}"
+        weekly[week_key] = round(weekly.get(week_key, 0.0) + entry.get("calculated_co2", 0.0), 4)
+    return weekly
+
+
+def get_memory_total_co2(history: list[dict]) -> float:
+    """Calculate total CO2 from memory state instead of disk."""
+    return round(sum(e.get("calculated_co2", 0.0) for e in history), 4)
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # SESSION STATE INIT
 # ─────────────────────────────────────────────────────────────────────────────
@@ -263,7 +289,7 @@ with st.sidebar:
             Carbon Tracker
         </div>
         <div style='font-size:0.72rem; color:#64748b; letter-spacing:0.15em; text-transform:uppercase;'>
-            v4.0 — Awareness Platform
+            v5.0 — Awareness Platform
         </div>
     </div>
     """, unsafe_allow_html=True)
@@ -276,6 +302,11 @@ with st.sidebar:
         key="user_id_input",
         help="Your unique session identifier. Data is stored per user.",
     )
+
+    if "current_user_id" not in st.session_state or st.session_state["current_user_id"] != user_id:
+        st.session_state["current_user_id"] = user_id
+        st.session_state["ledger_history"] = get_user_history(user_id)
+        logger.info(f"Loaded memory state for user: {user_id}")
 
     st.markdown("---")
     st.subheader("📊 Log an Activity")
@@ -338,12 +369,31 @@ with st.sidebar:
 # ─────────────────────────────────────────────────────────────────────────────
 # PROCESS FORM SUBMISSION
 # ─────────────────────────────────────────────────────────────────────────────
+def _bg_flush(r: dict, uid: str) -> None:
+    try:
+        write_entry(r, user_id=uid)
+    except Exception as exc:
+        logger.error(f"Background write failed: {exc}")
+
+
 def _ingest_results(results: list[dict]) -> None:
     """Persist all valid results; update session anomaly state."""
     has_anomaly = False
     for r in results:
         if "error" not in r:
-            write_entry(r, user_id=user_id)
+            entry = {
+                "entry_id": str(uuid.uuid4()),
+                "user_id": user_id,
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "category": r["cat"],
+                "sub_type": r["sub_type"],
+                "metric": r["value"],
+                "calculated_co2": r["carbon_kg"],
+                "anomaly_flag": r.get("anomaly_flag"),
+            }
+            st.session_state["ledger_history"].append(entry)
+            threading.Thread(target=_bg_flush, args=(r, user_id)).start()
+            
             if r.get("anomaly_flag") == "ANOMALY_WARNING":
                 has_anomaly = True
                 st.session_state["last_anomaly"] = r
@@ -375,10 +425,10 @@ if batch_submit and batch_input.strip():
 st.title("🌍  Carbon Footprint Dashboard")
 st.caption("Real-time emission tracking · Anomaly detection · Weekly analytics")
 
-# ─── Load live data ──────────────────────────────────────────────────────────
-history = get_user_history(user_id)
-weekly  = get_weekly_totals(user_id)
-total   = get_total_co2(user_id)
+# ─── Load live data from Memory ───────────────────────────────────────────────
+history = st.session_state.get("ledger_history", [])
+weekly  = get_memory_weekly_totals(history)
+total   = get_memory_total_co2(history)
 
 now          = datetime.utcnow()
 this_week_k  = f"{now.isocalendar().year}-W{now.isocalendar().week:02d}"
@@ -495,7 +545,7 @@ with st.expander("📊 Emission Factor Reference Table"):
 # ── Footer ─────────────────────────────────────────────────────────────────────
 st.markdown(
     "<p style='text-align:center; color:#374151; font-size:0.75rem; margin-top:2rem;'>"
-    "Carbon Footprint Awareness Platform · v4.0 · "
+    "Carbon Footprint Awareness Platform · v5.0 · "
     "Data: IPCC AR6 · UK BEIS · US EPA"
     "</p>",
     unsafe_allow_html=True,

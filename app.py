@@ -15,11 +15,22 @@ Multi-token format  : <token1>;<token2>;<token3>
 """
 
 import json
+import logging
 import os
 import sys
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+
+try:
+    import streamlit as st
+    HAS_STREAMLIT = True
+except ImportError:
+    HAS_STREAMLIT = False
+
+# Native Logger Implementation
+logging.basicConfig(level=logging.INFO, format='%(levelname)s: %(message)s')
+logger = logging.getLogger(__name__)
 
 # ─────────────────────────────────────────────────────────────────────────────
 # MODULE 1 — EMISSION FACTOR MATRIX & ANOMALY AUDIT LAYER
@@ -90,7 +101,7 @@ def fetch_live_electricity_factor() -> float:
     try:
         import requests  # optional dependency
     except ImportError:
-        sys.stderr.write("[LIVE GRID] 'requests' not installed. Using static factor.\n")
+        logger.warning("[LIVE GRID] 'requests' not installed. Using static factor.")
         return EMISSION_FACTORS["electricity_kwh"]
 
     api_key = os.getenv("CO2_SIGNAL_API_KEY", "").strip()
@@ -112,16 +123,20 @@ def fetch_live_electricity_factor() -> float:
         # carbonIntensity is in g CO₂eq/kWh — convert to kg
         intensity_g = float(data["data"]["carbonIntensity"])
         live_factor = round(intensity_g / 1000.0, 6)
-        sys.stderr.write(
+        logger.info(
             f"[LIVE GRID] Zone={zone}  intensity={intensity_g:.1f} gCO2/kWh "
-            f"→ factor={live_factor} kg CO₂e/kWh\n"
+            f"→ factor={live_factor} kg CO₂e/kWh"
         )
         return live_factor
     except Exception as exc:
-        sys.stderr.write(
-            f"[LIVE GRID] API fetch failed ({exc}). Using static factor {EMISSION_FACTORS['electricity_kwh']}.\n"
+        logger.warning(
+            f"[LIVE GRID] API fetch failed ({exc}). Using static factor {EMISSION_FACTORS['electricity_kwh']}."
         )
         return EMISSION_FACTORS["electricity_kwh"]
+
+# Apply caching selectively so unit tests run cleanly without Streamlit context
+if HAS_STREAMLIT:
+    fetch_live_electricity_factor = st.cache_data(ttl=3600)(fetch_live_electricity_factor)
 
 
 def get_electricity_factor() -> float:
@@ -361,7 +376,7 @@ def parse_multi_token(raw_input: str) -> list[dict]:
         try:
             results.append(parse_single_token(token_str))
         except ValidationError as exc:
-            sys.stderr.write(f"[PARSE ERROR] Token '{token_str}': {exc}\n")
+            logger.error(f"[PARSE ERROR] Token '{token_str}': {exc}")
             results.append({"error": str(exc), "raw_token": token_str})
 
     return results
@@ -391,13 +406,11 @@ def _load_ledger() -> list[dict]:
         with LEDGER_PATH.open("r", encoding="utf-8") as fh:
             data = json.load(fh)
         if not isinstance(data, list):
-            sys.stderr.write(
-                "[LEDGER WARNING] Unexpected root type — resetting ledger.\n"
-            )
+            logger.warning("[LEDGER WARNING] Unexpected root type — resetting ledger.")
             return []
         return data
     except json.JSONDecodeError as exc:
-        sys.stderr.write(f"[LEDGER ERROR] JSON decode failed: {exc} — resetting.\n")
+        logger.error(f"[LEDGER ERROR] JSON decode failed: {exc} — resetting.")
         return []
 
 
@@ -420,7 +433,7 @@ def _save_ledger(entries: list[dict]) -> None:
             json.dump(entries, fh, indent=2, ensure_ascii=False)
         tmp_path.replace(LEDGER_PATH)
     except OSError as exc:
-        sys.stderr.write(f"[LEDGER ERROR] Write failed: {exc}\n")
+        logger.error(f"[LEDGER ERROR] Write failed: {exc}")
         raise
 
 
@@ -563,13 +576,13 @@ def main() -> None:
     Raises:
         None: Exceptions are gracefully caught to prevent unhandled aborts.
     """
-    print("=" * 70)
-    print("  Carbon Footprint Awareness Platform — Engine v2.0")
-    print("=" * 70)
-    print("  Single : CAT=km|TYPE=gas_car|VAL=40")
-    print("  Multi  : CAT=km|TYPE=gas_car|VAL=40;CAT=meal|TYPE=meat_meal|VAL=2")
-    print("  Type 'history <user_id>' to view ledger totals.")
-    print("  Type 'quit' to exit.\n")
+    logger.info("=" * 70)
+    logger.info("  Carbon Footprint Awareness Platform — Engine v5.0")
+    logger.info("=" * 70)
+    logger.info("  Single : CAT=km|TYPE=gas_car|VAL=40")
+    logger.info("  Multi  : CAT=km|TYPE=gas_car|VAL=40;CAT=meal|TYPE=meat_meal|VAL=2")
+    logger.info("  Type 'history <user_id>' to view ledger totals.")
+    logger.info("  Type 'quit' to exit.\n")
 
     current_user = "cli_user"
 
@@ -577,14 +590,14 @@ def main() -> None:
         try:
             raw = input("Token > ").strip()
         except (EOFError, KeyboardInterrupt):
-            print("\nSession ended.")
+            logger.info("\nSession ended.")
             break
 
         if not raw:
             continue
 
         if raw.lower() in {"quit", "exit", "q"}:
-            print("Goodbye.")
+            logger.info("Goodbye.")
             break
 
         # ── history command ───────────────────────────────────────────────────
@@ -594,15 +607,15 @@ def main() -> None:
             try:
                 totals = get_weekly_totals(uid)
                 total  = get_total_co2(uid)
-                print(f"\n  User: {uid}")
+                logger.info(f"\n  User: {uid}")
                 if totals:
                     for week, kg in sorted(totals.items()):
-                        print(f"    {week}  →  {kg:.4f} kg CO₂e")
+                        logger.info(f"    {week}  →  {kg:.4f} kg CO₂e")
                 else:
-                    print("    No ledger entries found.")
-                print(f"  Lifetime total: {total:.4f} kg CO₂e\n")
+                    logger.info("    No ledger entries found.")
+                logger.info(f"  Lifetime total: {total:.4f} kg CO₂e\n")
             except Exception as exc:
-                sys.stderr.write(f"[HISTORY ERROR] {exc}\n")
+                logger.error(f"[HISTORY ERROR] {exc}")
             continue
 
         # ── token parsing ─────────────────────────────────────────────────────
@@ -615,16 +628,16 @@ def main() -> None:
                     try:
                         write_entry(r, user_id=current_user)
                     except Exception as exc:
-                        sys.stderr.write(f"[LEDGER WRITE ERROR] {exc}\n")
+                        logger.error(f"[LEDGER WRITE ERROR] {exc}")
             batch_co2 = sum(
                 r.get("carbon_kg", 0.0) for r in results if "error" not in r
             )
-            print(f"\n  Batch Total : {batch_co2:.4f} kg CO₂e\n")
+            logger.info(f"\n  Batch Total : {batch_co2:.4f} kg CO₂e\n")
 
         except ValidationError as exc:
-            sys.stderr.write(f"[VALIDATION ERROR] {exc}\n")
+            logger.error(f"[VALIDATION ERROR] {exc}")
         except Exception as exc:
-            sys.stderr.write(f"[FATAL ERROR] Unexpected: {exc}\n")
+            logger.error(f"[FATAL ERROR] Unexpected: {exc}")
 
 
 if __name__ == "__main__":
