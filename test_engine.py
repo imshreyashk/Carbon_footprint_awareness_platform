@@ -13,6 +13,7 @@ Coverage:
   TestGracefulFallbacks   — blank/None/corrupt inputs never raise unhandled errors
   TestUIIntegration       — verifies ui.py engine contract (no Streamlit runtime)
   TestLiveElectricity     — fetch_live_electricity_factor fallback behaviour
+  TestPerformanceBenchmark— microsecond execution timer for batch processing
 
 Run: python -m unittest test_engine.py -v
 """
@@ -607,6 +608,29 @@ class TestLiveElectricity(unittest.TestCase):
     def test_static_factor_value_unchanged(self):
         """Static electricity_kwh factor must still equal specification (0.385)."""
         self.assertEqual(app.EMISSION_FACTORS["electricity_kwh"], 0.385)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 11. PERFORMANCE BENCHMARK
+# ─────────────────────────────────────────────────────────────────────────────
+class TestPerformanceBenchmark(unittest.TestCase):
+
+    def test_batch_processing_speed(self):
+        """
+        Microsecond execution timer benchmark.
+        Batch processing of 5 tokens must take less than 5 milliseconds.
+        """
+        import time
+        raw = "CAT=km|TYPE=gas_car|VAL=10;CAT=meal|TYPE=veggie_meal|VAL=1;CAT=kwh|TYPE=electricity|VAL=20;CAT=km|TYPE=ev_car|VAL=50;CAT=meal|TYPE=meat_meal|VAL=2"
+        
+        start_time = time.perf_counter()
+        results = app.parse_multi_token(raw)
+        end_time = time.perf_counter()
+        
+        duration_ms = (end_time - start_time) * 1000
+        
+        self.assertEqual(len(results), 5)
+        self.assertLess(duration_ms, 5.0, f"Batch processing took {duration_ms:.3f} ms, which is > 5 ms limit")
 
 
 # ─────────────────────────────────────────────────────────────────────────────

@@ -1,5 +1,5 @@
 """
-app.py — Carbon Footprint Awareness Platform  v3.0
+app.py — Carbon Footprint Awareness Platform  v4.0
 ====================================================
 Enterprise-grade emission tracking engine.
 
@@ -77,9 +77,15 @@ def fetch_live_electricity_factor() -> float:
         CO2_SIGNAL_API_KEY    — your CO2Signal auth token
         ELECTRICITY_GRID_ZONE — ISO country/zone code  (default: 'IN')
 
+    Args:
+        None
+
     Returns:
-        Live carbon intensity as a float (kg CO₂e/kWh), or the static
-        fallback value EMISSION_FACTORS['electricity_kwh'] on any failure.
+        float: Live carbon intensity as a float (kg CO₂e/kWh), or the static
+               fallback value EMISSION_FACTORS['electricity_kwh'] on any failure.
+
+    Raises:
+        None: All exceptions are caught and fallback is used.
     """
     try:
         import requests  # optional dependency
@@ -123,6 +129,15 @@ def get_electricity_factor() -> float:
     Return the best available electricity emission factor.
     Uses live API data if CO2_SIGNAL_API_KEY is set; otherwise returns
     the static EMISSION_FACTORS['electricity_kwh'] constant.
+
+    Args:
+        None
+
+    Returns:
+        float: The electricity carbon emission factor in kg CO₂e/kWh.
+
+    Raises:
+        None: Fallbacks ensure a float is always returned.
     """
     return fetch_live_electricity_factor()
 
@@ -139,8 +154,14 @@ def validate_value(raw_val: str) -> float:
     """
     Safely cast raw string to a strictly positive float.
 
+    Args:
+        raw_val (str): The raw string extracted from the token.
+
+    Returns:
+        float: A valid strictly positive float.
+
     Raises:
-        ValidationError: Non-numeric, zero, or negative input.
+        ValidationError: If the value is non-numeric, zero, or negative.
     """
     try:
         value = float(raw_val)
@@ -159,8 +180,13 @@ def validate_token(cat: str, sub_type: str, raw_val: str) -> tuple[str, str, flo
     """
     Validate all three token fields and their cross-field compatibility.
 
+    Args:
+        cat (str): The category field string.
+        sub_type (str): The sub-type field string.
+        raw_val (str): The raw value field string.
+
     Returns:
-        Tuple (cat, sub_type, value) — all normalised and verified.
+        tuple[str, str, float]: Tuple (cat, sub_type, value) — all normalised and verified.
 
     Raises:
         ValidationError: On any invalid or incompatible field.
@@ -193,8 +219,16 @@ def calculate_carbon(cat: str, sub_type: str, value: float) -> float:
     """
     Compute total carbon emission for one activity entry.
 
+    Args:
+        cat (str): Validated category string.
+        sub_type (str): Validated sub-type string.
+        value (float): Validated positive float metric.
+
     Returns:
-        kg CO₂e, rounded to 4 decimal places.
+        float: Carbon emission in kg CO₂e, rounded to 4 decimal places.
+
+    Raises:
+        KeyError: If the cat/sub_type combination is not in FACTOR_KEY_MAP.
     """
     factor_key = FACTOR_KEY_MAP[(cat, sub_type)]
     return round(value * EMISSION_FACTORS[factor_key], 4)
@@ -208,8 +242,15 @@ def audit_anomaly(sub_type: str, value: float) -> str | None:
     """
     Compare a metric value against its healthy daily baseline.
 
+    Args:
+        sub_type (str): Validated sub-type string.
+        value (float): The tracked value.
+
     Returns:
-        "ANOMALY_WARNING" string if threshold exceeded, else None.
+        str | None: "ANOMALY_WARNING" string if threshold exceeded, else None.
+
+    Raises:
+        None
     """
     threshold = ANOMALY_THRESHOLDS.get(sub_type)
     if threshold is not None and value > threshold:
@@ -223,11 +264,14 @@ def audit_anomaly(sub_type: str, value: float) -> str | None:
 
 def parse_single_token(token_string: str) -> dict:
     """
-    Parse one structured emission token  (CAT=...|TYPE=...|VAL=...).
+    Parse one structured emission token (CAT=...|TYPE=...|VAL=...).
+
+    Args:
+        token_string (str): Raw token string.
 
     Returns:
-        Dict with keys: cat, sub_type, value, carbon_kg,
-                        factor_key, factor, anomaly_flag.
+        dict: Dictionary with keys: cat, sub_type, value, carbon_kg,
+              factor_key, factor, anomaly_flag.
 
     Raises:
         ValidationError: On malformed or invalid token.
@@ -277,6 +321,15 @@ def parse_token(token_string: str) -> dict:
     """
     Alias kept for backward-compatibility with v1 test suite.
     Delegates to parse_single_token.
+
+    Args:
+        token_string (str): Raw token string.
+
+    Returns:
+        dict: Parsed token dictionary.
+
+    Raises:
+        ValidationError: On malformed or invalid token.
     """
     return parse_single_token(token_string)
 
@@ -287,9 +340,15 @@ def parse_multi_token(raw_input: str) -> list[dict]:
 
     Format: CAT=km|TYPE=gas_car|VAL=40;CAT=meal|TYPE=meat_meal|VAL=2
 
+    Args:
+        raw_input (str): The raw multi-token string.
+
     Returns:
-        List of parsed result dicts. Individual token errors are caught
-        and returned inline as error-dicts rather than aborting the batch.
+        list[dict]: List of parsed result dicts. Individual token errors are caught
+                    and returned inline as error-dicts rather than aborting the batch.
+
+    Raises:
+        ValidationError: If the input is entirely empty or only whitespace.
     """
     raw_input = raw_input.strip()
     if not raw_input:
@@ -313,7 +372,18 @@ def parse_multi_token(raw_input: str) -> list[dict]:
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _load_ledger() -> list[dict]:
-    """Read and return the full ledger list from disk. Creates file if absent."""
+    """
+    Read and return the full ledger list from disk. Creates file if absent.
+
+    Args:
+        None
+
+    Returns:
+        list[dict]: List of all ledger entries.
+
+    Raises:
+        None: Exceptions are caught and it returns an empty list.
+    """
     if not LEDGER_PATH.exists():
         _save_ledger([])
         return []
@@ -332,7 +402,18 @@ def _load_ledger() -> list[dict]:
 
 
 def _save_ledger(entries: list[dict]) -> None:
-    """Persist the entries list to disk atomically via a temp file."""
+    """
+    Persist the entries list to disk atomically via a temp file.
+
+    Args:
+        entries (list[dict]): The list of entry dictionaries to save.
+
+    Returns:
+        None
+
+    Raises:
+        OSError: If writing to the temporary file or replacing the target file fails.
+    """
     tmp_path = LEDGER_PATH.with_suffix(".tmp")
     try:
         with tmp_path.open("w", encoding="utf-8") as fh:
@@ -351,11 +432,14 @@ def write_entry(
     Persist a single parsed emission result to the JSON ledger.
 
     Args:
-        parsed_result: Output dict from parse_single_token().
-        user_id:       Identifier for the session user.
+        parsed_result (dict): Output dict from parse_single_token().
+        user_id (str, optional): Identifier for the session user. Defaults to "anonymous".
 
     Returns:
-        The full ledger entry that was written (including entry_id).
+        dict: The full ledger entry that was written (including entry_id).
+
+    Raises:
+        OSError: If saving the ledger to disk fails.
     """
     entries = _load_ledger()
 
@@ -379,8 +463,14 @@ def get_user_history(user_id: str) -> list[dict]:
     """
     Retrieve all ledger entries for a given user_id.
 
+    Args:
+        user_id (str): Identifier for the session user.
+
     Returns:
-        Filtered list of entry dicts, oldest first.
+        list[dict]: Filtered list of entry dicts, oldest first.
+
+    Raises:
+        None
     """
     return [e for e in _load_ledger() if e.get("user_id") == user_id]
 
@@ -389,8 +479,14 @@ def get_weekly_totals(user_id: str) -> dict[str, float]:
     """
     Aggregate a user's carbon output by ISO-week number.
 
+    Args:
+        user_id (str): Identifier for the session user.
+
     Returns:
-        Dict mapping "YYYY-Www" → total kg CO₂e for that week.
+        dict[str, float]: Dict mapping "YYYY-Www" → total kg CO₂e for that week.
+
+    Raises:
+        None
     """
     history = get_user_history(user_id)
     weekly: dict[str, float] = {}
@@ -409,7 +505,18 @@ def get_weekly_totals(user_id: str) -> dict[str, float]:
 
 
 def get_total_co2(user_id: str) -> float:
-    """Return the cumulative lifetime CO₂e for a user (kg)."""
+    """
+    Return the cumulative lifetime CO₂e for a user (kg).
+
+    Args:
+        user_id (str): Identifier for the session user.
+
+    Returns:
+        float: The total accumulated carbon output.
+
+    Raises:
+        None
+    """
     return round(
         sum(e.get("calculated_co2", 0.0) for e in get_user_history(user_id)), 4
     )
@@ -420,7 +527,18 @@ def get_total_co2(user_id: str) -> float:
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _print_result(result: dict) -> None:
-    """Pretty-print a single parsed emission result to stdout."""
+    """
+    Pretty-print a single parsed emission result to stdout.
+
+    Args:
+        result (dict): The output dict from the parser.
+
+    Returns:
+        None
+
+    Raises:
+        None
+    """
     if "error" in result:
         print(f"  ✘  Parse Error : {result['error']}")
         return
@@ -435,6 +553,15 @@ def main() -> None:
     """
     Interactive multi-token CLI loop with graceful error handling.
     Reads semicolon-delimited token strings from stdin and persists results.
+
+    Args:
+        None
+
+    Returns:
+        None
+
+    Raises:
+        None: Exceptions are gracefully caught to prevent unhandled aborts.
     """
     print("=" * 70)
     print("  Carbon Footprint Awareness Platform — Engine v2.0")

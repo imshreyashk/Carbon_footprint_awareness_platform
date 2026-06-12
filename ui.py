@@ -1,5 +1,5 @@
 """
-ui.py — Carbon Footprint Awareness Platform  v3.0
+ui.py — Carbon Footprint Awareness Platform  v4.0
 Streamlit Web Dashboard
 
 Run: streamlit run ui.py
@@ -263,25 +263,25 @@ with st.sidebar:
             Carbon Tracker
         </div>
         <div style='font-size:0.72rem; color:#64748b; letter-spacing:0.15em; text-transform:uppercase;'>
-            v3.0 — Awareness Platform
+            v4.0 — Awareness Platform
         </div>
     </div>
     """, unsafe_allow_html=True)
 
     st.markdown("---")
-    st.markdown("#### 👤 Session")
+    st.subheader("👤 Session")
     user_id = st.text_input(
-        "User ID",
+        label="Session User Identifier",
         value="user_001",
         key="user_id_input",
         help="Your unique session identifier. Data is stored per user.",
     )
 
     st.markdown("---")
-    st.markdown("#### 📊 Log an Activity")
+    st.subheader("📊 Log an Activity")
 
     category = st.selectbox(
-        "Category",
+        label="Select Activity Category",
         options=list(CATEGORY_SUBTYPES.keys()),
         format_func=lambda c: f"{CATEGORY_ICONS[c]}  {c.upper()}  —  {UNIT_LABELS[c]}",
         key="category_select",
@@ -289,14 +289,14 @@ with st.sidebar:
 
     subtype_map   = CATEGORY_SUBTYPES[category]
     subtype_label = st.selectbox(
-        "Activity Type",
+        label="Select Specific Activity Type",
         options=list(subtype_map.values()),
         key="subtype_select",
     )
     sub_type = _subtype_key(subtype_label, subtype_map)
 
     value = st.number_input(
-        f"Quantity  ({UNIT_LABELS[category]})",
+        label=f"Measurement Value ({UNIT_LABELS[category]})",
         min_value=0.01,
         max_value=100000.0,
         value=10.0,
@@ -330,12 +330,9 @@ with st.sidebar:
     st.markdown("---")
     # ── Advanced: multi-token batch input ────────────────────────────────────
     with st.expander("🔧 Advanced: Multi-Token Batch"):
-        st.markdown(
-            "<small style='color:#64748b'>Semicolon-separated tokens:<br>"
-            "<code>CAT=km|TYPE=gas_car|VAL=40;CAT=meal|TYPE=meat_meal|VAL=2</code></small>",
-            unsafe_allow_html=True,
-        )
-        batch_input = st.text_area("Token string", height=100, key="batch_input")
+        st.caption("Semicolon-separated tokens:")
+        st.code("CAT=km|TYPE=gas_car|VAL=40;CAT=meal|TYPE=meat_meal|VAL=2", language="text")
+        batch_input = st.text_area(label="Enter Batch Token String", height=100, key="batch_input")
         batch_submit = st.button("⚡ Ingest Batch", key="batch_btn")
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -375,13 +372,8 @@ if batch_submit and batch_input.strip():
 # ─────────────────────────────────────────────────────────────────────────────
 # MAIN PANEL
 # ─────────────────────────────────────────────────────────────────────────────
-st.markdown("# 🌍  Carbon Footprint Dashboard")
-st.markdown(
-    "<p style='color:#64748b; margin-top:-0.5rem; font-size:0.9rem;'>"
-    "Real-time emission tracking · Anomaly detection · Weekly analytics"
-    "</p>",
-    unsafe_allow_html=True,
-)
+st.title("🌍  Carbon Footprint Dashboard")
+st.caption("Real-time emission tracking · Anomaly detection · Weekly analytics")
 
 # ─── Load live data ──────────────────────────────────────────────────────────
 history = get_user_history(user_id)
@@ -438,14 +430,10 @@ st.markdown("---")
 left_col, right_col = st.columns([1.4, 1], gap="large")
 
 with left_col:
-    st.markdown("## 📋 Recent Activity Ledger")
+    st.header("📋 Recent Activity Ledger")
     history_df = _build_history_df(history)
     if history_df.empty:
-        st.markdown(
-            "<p style='color:#64748b; font-style:italic;'>"
-            "No entries yet. Log your first activity in the sidebar.</p>",
-            unsafe_allow_html=True,
-        )
+        st.caption("No entries yet. Log your first activity in the sidebar.")
     else:
         st.dataframe(
             history_df,
@@ -455,18 +443,15 @@ with left_col:
         )
 
 with right_col:
-    st.markdown("## 📈 Weekly CO₂e Trend")
+    st.header("📈 Weekly CO₂e Trend")
     weekly_df = _build_weekly_df(weekly)
     if weekly_df.empty:
-        st.markdown(
-            "<p style='color:#64748b; font-style:italic;'>No weekly data yet.</p>",
-            unsafe_allow_html=True,
-        )
+        st.caption("No weekly data yet.")
     else:
         chart_df = weekly_df.set_index("Week")
         st.bar_chart(chart_df, color="#22c55e", use_container_width=True)
 
-        st.markdown("#### Week-over-Week Summary")
+        st.subheader("Week-over-Week Summary")
         st.dataframe(weekly_df, use_container_width=True, hide_index=True)
 
 st.markdown("---")
@@ -510,7 +495,7 @@ with st.expander("📊 Emission Factor Reference Table"):
 # ── Footer ─────────────────────────────────────────────────────────────────────
 st.markdown(
     "<p style='text-align:center; color:#374151; font-size:0.75rem; margin-top:2rem;'>"
-    "Carbon Footprint Awareness Platform · v3.0 · "
+    "Carbon Footprint Awareness Platform · v4.0 · "
     "Data: IPCC AR6 · UK BEIS · US EPA"
     "</p>",
     unsafe_allow_html=True,
