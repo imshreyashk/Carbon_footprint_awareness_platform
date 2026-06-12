@@ -24,7 +24,11 @@ from app import (
     write_entry,
 )
 
-
+from config import (
+    CATEGORY_SUBTYPES,
+    CATEGORY_ICONS,
+    UNIT_LABELS,
+)
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
 logger = logging.getLogger(__name__)
@@ -197,23 +201,6 @@ hr { border-color: rgba(34,197,94,0.15) !important; }
 # ─────────────────────────────────────────────────────────────────────────────
 # CONSTANTS & HELPERS
 # ─────────────────────────────────────────────────────────────────────────────
-CATEGORY_SUBTYPES: dict[str, dict[str, str]] = {
-    "km": {
-        "gas_car":  "🚗  Petrol / Gasoline Car",
-        "ev_car":   "⚡  Electric Vehicle",
-        "transit":  "🚌  Public Transit (Bus / Rail)",
-    },
-    "kwh": {
-        "electricity": "💡  Home / Office Electricity",
-    },
-    "meal": {
-        "meat_meal":  "🥩  Meat-Based Meal",
-        "veggie_meal":"🥗  Vegetarian / Vegan Meal",
-    },
-}
-
-CATEGORY_ICONS = {"km": "🚗", "kwh": "⚡", "meal": "🍽️"}
-UNIT_LABELS    = {"km": "km", "kwh": "kWh", "meal": "meal(s)"}
 
 def _subtype_key(label: str, subtype_map: dict) -> str:
     """Reverse-lookup: label → key."""

@@ -26,8 +26,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 import app
+import config
 from app import (
-    EMISSION_FACTORS,
     ValidationError,
     audit_anomaly,
     calculate_carbon,
@@ -59,8 +59,16 @@ class LedgerTestCase(unittest.TestCase):
         self._tmp.close()
         self._orig_path = app.LEDGER_PATH
         app.LEDGER_PATH = Path(self._tmp.name)
+        
+        # Mock threading to execute synchronously
+        self.original_thread_start = __import__("threading").Thread.start
+        def mock_start(thread_self):
+            thread_self._target(*thread_self._args, **thread_self._kwargs)
+        self.thread_patch = patch("threading.Thread.start", mock_start)
+        self.thread_patch.start()
 
     def tearDown(self):
+        self.thread_patch.stop()
         app.LEDGER_PATH = self._orig_path
         try:
             os.unlink(self._tmp.name)
@@ -180,12 +188,12 @@ class TestCalculateCarbon(unittest.TestCase):
 
     def test_emission_factors_spec(self):
         """Emission factor matrix must exactly match the specification."""
-        self.assertEqual(EMISSION_FACTORS["gas_car_km"],      0.121)
-        self.assertEqual(EMISSION_FACTORS["ev_car_km"],       0.025)
-        self.assertEqual(EMISSION_FACTORS["transit_km"],      0.045)
-        self.assertEqual(EMISSION_FACTORS["electricity_kwh"], 0.385)
-        self.assertEqual(EMISSION_FACTORS["meat_meal"],       2.5)
-        self.assertEqual(EMISSION_FACTORS["veggie_meal"],     0.6)
+        self.assertEqual(config.EMISSION_FACTORS["gas_car_km"],      0.121)
+        self.assertEqual(config.EMISSION_FACTORS["ev_car_km"],       0.025)
+        self.assertEqual(config.EMISSION_FACTORS["transit_km"],      0.045)
+        self.assertEqual(config.EMISSION_FACTORS["electricity_kwh"], 0.385)
+        self.assertEqual(config.EMISSION_FACTORS["meat_meal"],       2.5)
+        self.assertEqual(config.EMISSION_FACTORS["veggie_meal"],     0.6)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -505,19 +513,19 @@ class TestUIIntegration(unittest.TestCase):
 
     def test_emission_factors_dict_present(self):
         """EMISSION_FACTORS must be a non-empty dict with float values."""
-        self.assertIsInstance(app.EMISSION_FACTORS, dict)
-        self.assertGreater(len(app.EMISSION_FACTORS), 0)
-        for v in app.EMISSION_FACTORS.values():
+        self.assertIsInstance(config.EMISSION_FACTORS, dict)
+        self.assertGreater(len(config.EMISSION_FACTORS), 0)
+        for v in config.EMISSION_FACTORS.values():
             self.assertIsInstance(v, float)
 
     def test_anomaly_thresholds_dict_present(self):
         """ANOMALY_THRESHOLDS must cover all 6 sub-types."""
-        self.assertIsInstance(app.ANOMALY_THRESHOLDS, dict)
+        self.assertIsInstance(config.ANOMALY_THRESHOLDS, dict)
         expected_keys = {
             "gas_car", "ev_car", "transit",
             "electricity", "meat_meal", "veggie_meal",
         }
-        self.assertEqual(expected_keys, set(app.ANOMALY_THRESHOLDS.keys()))
+        self.assertEqual(expected_keys, set(config.ANOMALY_THRESHOLDS.keys()))
 
     def test_parse_multi_token_callable(self):
         """parse_multi_token must be importable and callable."""
@@ -575,7 +583,7 @@ class TestLiveElectricity(unittest.TestCase):
         import os
         with patch.dict(os.environ, {"CO2_SIGNAL_API_KEY": ""}):
             result = app.fetch_live_electricity_factor()
-        self.assertAlmostEqual(result, app.EMISSION_FACTORS["electricity_kwh"], places=6)
+        self.assertAlmostEqual(result, config.EMISSION_FACTORS["electricity_kwh"], places=6)
 
     def test_get_electricity_factor_positive_float(self):
         """
@@ -602,12 +610,11 @@ class TestLiveElectricity(unittest.TestCase):
             with patch.dict(__import__('sys').modules, {"requests": fake_requests}):
                 # Re-run the fetch with our mocked requests
                 result = app.fetch_live_electricity_factor()
-        # Must fall back to static value
-        self.assertAlmostEqual(result, app.EMISSION_FACTORS["electricity_kwh"], places=6)
+        self.assertAlmostEqual(result, config.EMISSION_FACTORS["electricity_kwh"], places=6)
 
     def test_static_factor_value_unchanged(self):
         """Static electricity_kwh factor must still equal specification (0.385)."""
-        self.assertEqual(app.EMISSION_FACTORS["electricity_kwh"], 0.385)
+        self.assertEqual(config.EMISSION_FACTORS["electricity_kwh"], 0.385)
 
 
 # ─────────────────────────────────────────────────────────────────────────────

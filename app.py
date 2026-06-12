@@ -36,40 +36,13 @@ logger = logging.getLogger(__name__)
 # MODULE 1 — EMISSION FACTOR MATRIX & ANOMALY AUDIT LAYER
 # ─────────────────────────────────────────────────────────────────────────────
 
-# Emission factors (kg CO₂e per unit). Source: IPCC / UK BEIS / US EPA.
-EMISSION_FACTORS: dict[str, float] = {
-    "gas_car_km":      0.121,
-    "ev_car_km":       0.025,
-    "transit_km":      0.045,
-    "electricity_kwh": 0.385,
-    "meat_meal":       2.500,
-    "veggie_meal":     0.600,
-}
-
-# Healthy daily-use baselines — values above these trigger ANOMALY_WARNING.
-ANOMALY_THRESHOLDS: dict[str, float] = {
-    "gas_car":     500.0,   # km  — daily driving >500 km flagged
-    "ev_car":      500.0,   # km  — same distance threshold
-    "transit":     300.0,   # km  — public transit >300 km/day
-    "electricity": 100.0,   # kWh — residential >100 kWh/day
-    "meat_meal":     5.0,   # meals — >5 meat meals/day
-    "veggie_meal":  10.0,   # meals — >10 veggie meals/day
-}
-
-VALID_CATEGORIES: set[str] = {"km", "kwh", "meal"}
-VALID_TYPES: set[str] = {
-    "gas_car", "ev_car", "transit",
-    "electricity", "meat_meal", "veggie_meal",
-}
-
-FACTOR_KEY_MAP: dict[tuple[str, str], str] = {
-    ("km",   "gas_car"):     "gas_car_km",
-    ("km",   "ev_car"):      "ev_car_km",
-    ("km",   "transit"):     "transit_km",
-    ("kwh",  "electricity"): "electricity_kwh",
-    ("meal", "meat_meal"):   "meat_meal",
-    ("meal", "veggie_meal"): "veggie_meal",
-}
+from config import (
+    EMISSION_FACTORS,
+    ANOMALY_THRESHOLDS,
+    VALID_CATEGORIES,
+    VALID_TYPES,
+    FACTOR_KEY_MAP,
+)
 
 # ── Ledger path (runtime file — gitignored) ──────────────────────────────────
 LEDGER_PATH = Path(__file__).parent / "carbon_ledger.json"
@@ -370,16 +343,18 @@ def parse_multi_token(raw_input: str) -> list[dict]:
         raise ValidationError("Empty multi-token input.")
 
     token_strings = [t.strip() for t in raw_input.split(";") if t.strip()]
-    results: list[dict] = []
 
-    for token_str in token_strings:
+    def parse_safe(token_str: str) -> dict:
         try:
-            results.append(parse_single_token(token_str))
+            return parse_single_token(token_str)
         except ValidationError as exc:
             logger.error(f"[PARSE ERROR] Token '{token_str}': {exc}")
-            results.append({"error": str(exc), "raw_token": token_str})
+            return {"error": str(exc), "raw_token": token_str}
 
-    return results
+    import pandas as pd
+    df = pd.DataFrame({"raw_token": token_strings})
+    results_series = df["raw_token"].apply(parse_safe)
+    return results_series.to_list()
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -417,6 +392,7 @@ def _load_ledger() -> list[dict]:
 def _save_ledger(entries: list[dict]) -> None:
     """
     Persist the entries list to disk atomically via a temp file.
+    Runs in an asynchronous background thread.
 
     Args:
         entries (list[dict]): The list of entry dictionaries to save.
@@ -425,16 +401,20 @@ def _save_ledger(entries: list[dict]) -> None:
         None
 
     Raises:
-        OSError: If writing to the temporary file or replacing the target file fails.
+        None: Exceptions are logged in the background thread.
     """
-    tmp_path = LEDGER_PATH.with_suffix(".tmp")
-    try:
-        with tmp_path.open("w", encoding="utf-8") as fh:
-            json.dump(entries, fh, indent=2, ensure_ascii=False)
-        tmp_path.replace(LEDGER_PATH)
-    except OSError as exc:
-        logger.error(f"[LEDGER ERROR] Write failed: {exc}")
-        raise
+    import threading
+
+    def worker():
+        tmp_path = LEDGER_PATH.with_suffix(".tmp")
+        try:
+            with tmp_path.open("w", encoding="utf-8") as fh:
+                json.dump(entries, fh, indent=2, ensure_ascii=False)
+            tmp_path.replace(LEDGER_PATH)
+        except OSError as exc:
+            logger.error(f"[LEDGER ERROR] Write failed: {exc}")
+
+    threading.Thread(target=worker, daemon=True).start()
 
 
 def write_entry(
